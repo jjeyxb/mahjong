@@ -52,11 +52,10 @@ from PySide6.QtWidgets import (
 )
 
 from mia import features
-from mia.analysis import DangerReport, TileDanger, Ukeire
+from mia.analysis import DangerReport, TileDanger
 from mia.engine.actions import Candidate
 from mia.hybrid.merge import TileChoice
 from mia.i18n import tr, translate
-from mia.mjai.tiles import tile_name
 from mia.ui.overlay.choice import ChoiceBar
 from mia.ui.overlay.hud import HudWindow
 from mia.ui.state import UiState
@@ -748,55 +747,22 @@ def _danger_headline(report: DangerReport) -> str:
     return tr("放銃危險度 —— 沒人立直也不代表安全,安全的在上")
 
 
-def _effective_ukeire(state: ViewState) -> tuple[Ukeire, ...]:
-    """這一刻該畫哪些進張。
-
-    **摸完牌的那一瞬間 ``analysis.ukeire`` 依定義是空的** —— 手上 14 張,
-    「再摸一張會怎樣」沒有意義,要先決定切哪張(見
-    :attr:`~mia.analysis.shanten.HandAnalysis.needs_discard`)。
-
-    而那正是最需要資訊的時候。原本的寫法在那一刻把整排牌面藏起來,只剩一個
-    向聽數 —— 使用者回報的就是這個:「摸到牌的時候 overlay 顯示信息會消失」。
-
-    所以這種時候改畫**切掉最優那張之後**的進張。是切哪一張寫在
-    :func:`_shanten_line` 的括號裡,不然「進張 6」會是一個沒有前提的數字。
-    """
-    analysis = state.analysis
-    if analysis is None or analysis.is_agari:
-        # 和了的手牌 ukeire 也是空的,但那時候該做的事是**和牌**,不是切一張。
-        # 少了這個判斷,一手 123m456m789m1p1p234p 會顯示「和了(切1m)進張 10」。
-        return ()
-    if analysis.ukeire:
-        return analysis.ukeire
-    best = state.best_discard
-    return best.ukeire if best else ()
-
-
 def _shanten_line(state: ViewState) -> str:
-    """右半邊那一句:向聽 +(切哪張)。算不出來就是空的。
+    """右半邊那一句:向聽數。算不出來就是空的。
 
     **不寫進張。** 原本這裡會畫出進張的牌面與枚數,拿掉的理由是那塊面積在
     HUD 上太貴:進張種類多的時候整排牌會橫跨半個牌桌,而真正在決定下一手的
     是左半邊那個建議。要看進張就去側邊視窗的向聽分析頁,那裡有完整的枚數表
     (而且會說清楚那個數字只扣掉自己手上看得到的)。
 
-    要切哪張是寫成**括號裡的小字**而不是像左半邊那樣的「切 + 牌面」:左邊那個
-    是 Mortal 的建議,這邊是純速度算出來的,兩者常常不一樣。做成同樣的份量會
-    變成畫面上有兩個平起平坐的「切某張」而沒有任何說明哪個是哪個。
+    **也不寫切哪張。** 原本摸牌後會接「(切 5s)」,說明這個向聽數是切掉哪張之後的;
+    但向聽分析的建議下面已經有自己一行(「向聽分析 切 5sr」),同一件事寫兩次,
+    使用者要求拿掉(2026-12-18)。
     """
     analysis = state.analysis
     if analysis is None:
         return ""
     text = shanten_text(analysis.shanten)
-    best = state.best_discard
-    # 摸完牌那一刻 ukeire 依定義是空的(手上 14 張,要先決定切哪張)——
-    # 那時候向聽數講的是「切掉某張之後」,不寫是哪張的話那個數字沒有前提。
-    #
-    # 仍然要走 _effective_ukeire 而不是直接看 best:**和了的手牌 ukeire 也是
-    # 空的**,少了那道判斷會顯示「和了(切1m)」。進張的數字不畫了,這個判斷
-    # 還是得留著。
-    if _effective_ukeire(state) and not analysis.ukeire and best is not None:
-        text += tr("(切{tile_name})", tile_name=tile_name(best.tile))
     if state.hand_conflict:
         # 兩個來源對不上本身就是使用者該知道的事,而 Overlay 沒有狀態列
         text += "　⚠"

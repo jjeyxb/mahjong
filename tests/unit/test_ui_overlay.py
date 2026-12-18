@@ -222,29 +222,20 @@ class TestShantenLine:
 
 
 class TestWhatTheShantenLineStillSays:
-    """進張拿掉了,但這一行上有兩個判斷要留著。
-
-    兩個都是當初為了進張才寫的,拿掉進張之後很容易順手刪掉 —— 而它們驗的
-    是**向聽數有沒有前提**,與進張無關。
-    """
+    """這一行只寫向聽數:進張與「(切某張)」都拿掉了。"""
 
     @pytest.fixture(autouse=True)
     def _shown(self, overlay):
         overlay[1].set_shown(True)
 
-    def test_it_says_which_tile_the_shanten_assumes_discarding(self, overlay) -> None:
-        """14 張的手牌 ``analysis.ukeire`` 依定義是空的 —— 向聽數講的是
-        「切掉某張之後」。不寫是哪張的話那個數字沒有前提。"""
+    def test_it_does_not_repeat_the_discard(self, overlay) -> None:
+        """摸牌後不再寫「(切某張)」:向聽分析下面有自己一行講切哪張(2026-12-18 使用者要求)。"""
         model, window = overlay
         model.update_packet_hand([*TENPAI, "9s"], drawn="9s")
-        assert "切" in window._shanten.text()  # noqa: SLF001
+        assert window._shanten.text() == "聽牌"  # noqa: SLF001
 
     def test_a_winning_hand_is_never_told_to_discard(self, overlay) -> None:
-        """和了的手牌 ukeire 也是空的,但那時候該做的事是**和牌**。
-
-        少了這個判斷會顯示「和了(切1m)」。進張不畫了,這個判斷還是得留著
-        —— 它靠的是 ``_effective_ukeire``,而那個函式現在只剩這一個用途。
-        """
+        """和了的手牌要顯示「和了」,不能接切哪張。"""
         model, window = overlay
         model.update_packet_hand([*TENPAI, "4p"], drawn="4p")  # 這一手其實已經和了
         assert "和了" in window._shanten.text()  # noqa: SLF001
