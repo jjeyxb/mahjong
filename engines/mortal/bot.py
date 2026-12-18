@@ -75,6 +75,24 @@ def _seat_of(line: str) -> int | None:
     return value if isinstance(value, int) and 0 <= value <= 3 else None
 
 
+def _peek_request(line: str) -> dict | None:
+    """若這一行是試問 ``{"type": "peek", "event": {...}}``,回傳要問的那個事件;否則 ``None``。
+
+    Raises:
+        ValueError: 是試問,但沒有要問的事件。不能當一般事件送進真的 Bot。
+    """
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("type") != "peek":
+        return None
+    event = message.get("event")
+    if not isinstance(event, dict):
+        raise ValueError("peek 少了 event")
+    return event
+
+
 def _load(weights: str, seat: int, upstream: Path):
     """載入權重、組出 libriichi 的 Bot。回傳 ``(bot, 換座位用的工廠, 模型標籤)``。
 
@@ -124,10 +142,51 @@ def _load(weights: str, seat: int, upstream: Path):
         enable_rule_based_agari_guard=True,
         name=BOT_NAME,
     )
-    def make_bot(for_seat: int):
-        return Bot(engine, for_seat)
+    def make_bot(for_seat: int, stand_in=None):
+        return Bot(stand_in or engine, for_seat)
 
+    # 試問(:func:`_peek`)要拿真的模型包一層替身。
+    make_bot.engine = engine
     return make_bot(seat), make_bot, tag
+
+
+class _Replaying:
+    """重播時不跑模型的 ``MortalEngine`` 替身,給 :func:`_peek` 的臨時 Bot 用。
+
+    libriichi 的 ``Bot`` 在自己的決策點會叫 ``react_batch``,但局面只跟著事件走,不看自己
+    回了什麼;重播過去那幾手的答案用不到,隨便回一個合法動作就好。``live`` 打開之後才交給
+    真的模型,只有最後問的那一手跑網路。實測一局 141 個事件:照跑模型重播約 250 ms,不跑約
+    30 ms,最後的答案相同。
+    """
+
+    def __init__(self, real) -> None:
+        self.real = real
+        self.live = False
+
+    def __getattr__(self, name: str):
+        return getattr(self.real, name)
+
+    def react_batch(self, obs, masks, invisible_obs):
+        if self.live:
+            return self.real.react_batch(obs, masks, invisible_obs)
+        actions = [next(i for i, ok in enumerate(mask) if ok) for mask in masks]
+        q_out = [[0.0] * len(mask) for mask in masks]
+        return actions, q_out, [[bool(ok) for ok in mask] for mask in masks], [True] * len(masks)
+
+
+def _peek(make_bot, seat: int, history: list[str], event: dict):
+    """問「如果接下來是 ``event``,你會怎麼做」,真的 Bot 完全不動。
+
+    另外建一個臨時的 Bot(權重共用,不重載),重播這一局的歷史再送 ``event``,問完就丟掉。
+    原本的做法是把事件送進真的 Bot、再整個子程序重開並重播來復原:光載權重就 0.5 秒,
+    兩個風格一起補問「立直後切哪張」,立直建議要晚一兩秒以上才出來。
+    """
+    quick = _Replaying(make_bot.engine)
+    shadow = make_bot(seat, quick)
+    for line in history:
+        shadow.react(line)
+    quick.live = True
+    return shadow.react(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
 
 
 def main() -> int:
@@ -160,11 +219,31 @@ def main() -> int:
         _emit({"type": "error", "message": f"載入失敗: {exc}", "traceback": traceback.format_exc()})
         return 1
 
-    _emit({"type": "hello", "name": BOT_NAME, "seat": args.seat, "detail": tag})
+    # peek:這個子程序看得懂 {"type": "peek", "event": ...}(見 _peek),父程序不必重開它來復原。
+    _emit({"type": "hello", "name": BOT_NAME, "seat": args.seat, "detail": tag, "peek": True})
 
+    seat = args.seat
+    # 這一局(上一個 start_game 起)真的發生過的事件,試問時給臨時的 Bot 重播。
+    history: list[str] = []
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
+            continue
+
+        try:
+            asked = _peek_request(line)
+            reaction = _peek(make_bot, seat, history, asked) if asked is not None else None
+        except Exception as exc:  # noqa: BLE001 - 問不到只是少一個後續,不能讓整場停掉
+            _emit(
+                {
+                    "type": "error",
+                    "message": f"peek 失敗: {exc}",
+                    "traceback": traceback.format_exc(),
+                }
+            )
+            continue
+        if asked is not None:
+            _emit(json.loads(reaction) if reaction else {"type": "none"})
             continue
 
         # 座位跟著 start_game 走,而不是只信 --seat。即時模式下父程序在事件流
@@ -176,10 +255,13 @@ def main() -> int:
         # Python 物件(權重與 MortalEngine 原封不動留著),不值得去賭。
         new_seat = _seat_of(line)
         if new_seat is not None:
+            seat = new_seat
             bot = make_bot(new_seat)
+            history = []
 
         try:
             reaction = bot.react(line)
+            history.append(line)
         except Exception as exc:  # noqa: BLE001 - 同上,一手算壞不該讓整場沒有訊息地結束
             _emit(
                 {

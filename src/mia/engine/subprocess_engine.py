@@ -104,6 +104,8 @@ class SubprocessEngine:
         self._readers: list[threading.Thread] = []
         self._history: list[str] = []
         self._closed = False
+        #: 子程序握手時說它看得懂試問(``{"type": "peek", ...}``),見 :meth:`peek`。
+        self._can_peek = False
 
     # ------------------------------------------------------------------ 介面
 
@@ -139,27 +141,31 @@ class SubprocessEngine:
         return self._to_advice(reply, elapsed)
 
     def peek(self, event: MjaiEvent) -> Advice:
-        """問一個假設性的後續,然後把引擎復原。
+        """問一個假設性的後續,引擎的狀態不受影響。
 
-        復原的方式是**砍掉重練 + 重播真實歷史**。子程序裡的 libriichi ``Bot``
-        沒有 rollback,所以沒有更便宜的做法 —— 一旦事件送進去,它的內部狀態就
-        變了。這裡刻意不去記帳「等一下如果使用者真的立直了就不用復原」:那個
-        最佳化要靠猜使用者接下來做什麼,而猜錯的代價是整場都拿著錯的局面給建議,
-        還**不會報錯**。慢一點換確定正確。
+        子程序握手時說看得懂試問的(``engines/mortal/bot.py``),送 ``{"type": "peek",
+        "event": ...}``:它另外建一個臨時的 Bot、重播這一局再問,真的 Bot 不動,實測一局後半
+        約 30 ms。
 
-        代價實測:重啟 + 重播約一秒(視局面進行到多後面)。而引擎會回 ``reach``
-        的時機一場大概兩次,而且那正是使用者停下來讀建議的那一刻。
+        看不懂的,把事件送進真的 Bot 再**砍掉重練 + 重播真實歷史**來復原:libriichi 的 ``Bot``
+        沒有 rollback。不去記帳「等一下如果使用者真的立直了就不用復原」:那要猜使用者接下來
+        做什麼,猜錯的代價是整場都拿著錯的局面給建議,還**不會報錯**。代價是重啟 + 重播,
+        實測 0.7 秒以上,立直建議要等它問完才出來。
         """
         if not self.is_running:
             raise EngineError(f"{self.name}: 尚未啟動 —— 先呼叫 start()")
 
-        line = json.dumps(event.to_dict(), ensure_ascii=False, separators=(",", ":"))
+        payload = event.to_dict()
+        if self._can_peek:
+            payload = {"type": "peek", "event": payload}
+        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         started = time.perf_counter()
         reply = self._exchange(line)
         elapsed = (time.perf_counter() - started) * 1000
         # **不**寫進 _history —— 這件事沒有真的發生
         advice = self._to_advice(reply, elapsed)
-        self.restart()
+        if not self._can_peek:
+            self.restart()
         return advice
 
     def close(self) -> None:
@@ -254,6 +260,7 @@ class SubprocessEngine:
                 f"{self.name}: 啟動時應先送 {_HELLO},卻收到 {kind!r} —— "
                 f"子程序可能把其他輸出寫進了 stdout。{self._stderr_hint()}"
             )
+        self._can_peek = reply.get("peek") is True
         logger.info(f"{self.name}: 就緒 {reply.get('detail', '')}".rstrip())
 
     def _exchange(self, line: str) -> dict[str, Any]:

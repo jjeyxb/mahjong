@@ -32,6 +32,7 @@ def main() -> int:
     parser.add_argument("--reply-error", action="store_true", help="一律回 type=error")
     parser.add_argument("--reply-garbage", action="store_true", help="一律回不是 JSON 的東西")
     parser.add_argument("--stderr", default="", help="啟動時往 stderr 寫一行")
+    parser.add_argument("--peek", action="store_true", help="握手時說看得懂試問,照真的 bot.py 回答")
     args = parser.parse_args()
 
     if args.stderr:
@@ -43,12 +44,22 @@ def main() -> int:
     if args.wrong_hello:
         emit({"type": "dahai", "actor": 0, "pai": "1m", "tsumogiri": False})
     elif not args.no_hello:
-        emit({"type": "hello", "name": "fake", "detail": "test"})
+        emit({"type": "hello", "name": "fake", "detail": "test", "peek": args.peek})
 
     seen = 0
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
+            continue
+        event = json.loads(line) if line.startswith("{") else {}
+        if args.peek and event.get("type") == "peek":
+            # 試問:照「再多看一行」回答,但不算進真的歷史。
+            asked = event["event"]
+            if asked.get("type") == "tsumo":
+                emit({"type": "dahai", "actor": asked["actor"], "pai": asked["pai"],
+                      "tsumogiri": True, "meta": {"seen": seen + 1}})
+            else:
+                emit({"type": "none"})
             continue
         seen += 1
         if args.die_after >= 0 and seen > args.die_after:

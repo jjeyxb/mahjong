@@ -201,9 +201,9 @@ class EngineGroup:
         事件才會說 —— 而那個事件要等使用者真的宣言完、牌也打出去了才會從封包
         送來。所以這裡先用 :meth:`AIEngine.peek` 問一步。
 
-        只對真的回了 ``reach`` 的引擎問,因為 ``peek`` 對子程序引擎要付一次
-        重啟 + 重播的代價。問失敗**不算引擎掉隊** —— 主要建議(立直)已經拿到
-        手了,少一個後續切牌不值得把整個引擎移出這一場。
+        只對真的回了 ``reach`` 的引擎問:``peek`` 要另外重播一次這一局(Mortal 約 30 ms,
+        看不懂試問的子程序引擎則要重啟,見 :meth:`SubprocessEngine.peek`)。問失敗**不算
+        引擎掉隊** —— 主要建議(立直)已經拿到手了,少一個後續切牌不值得把整個引擎移出這一場。
         """
         if not any(a.action is not None and a.action.TYPE == "reach" for a in result.advices):
             return result

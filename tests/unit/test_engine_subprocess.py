@@ -247,3 +247,36 @@ class TestPeek:
         bot = engine()
         with pytest.raises(EngineError, match="尚未啟動"):
             bot.peek(TSUMO)
+
+
+class TestPeekInPlace:
+    """子程序握手時說看得懂試問(``engines/mortal/bot.py``):不重開,它自己用臨時的 Bot 回答。
+
+    重開要重載權重,實測兩個風格補問「立直後切哪張」要一秒以上,立直建議跟著晚出來。
+    """
+
+    def test_the_answer_is_the_same(self) -> None:
+        with engine("--peek") as bot:
+            bot.react(TSUMO)
+            answer = bot.peek(Tsumo(actor=0, pai="1m"))
+        assert answer.action == Dahai(actor=0, pai="1m", tsumogiri=True)
+        assert answer.meta is not None and answer.meta["seen"] == 2
+
+    def test_the_process_is_not_restarted(self) -> None:
+        with engine("--peek") as bot:
+            bot.react(TSUMO)
+            assert bot._process is not None  # noqa: SLF001
+            pid = bot._process.pid  # noqa: SLF001
+            bot.peek(Tsumo(actor=0, pai="1m"))
+            after = bot.react(TSUMO)
+            assert bot._process.pid == pid  # noqa: SLF001
+        # 真的歷史是兩次 react,試問不算
+        assert after.meta is not None and after.meta["seen"] == 2
+
+    def test_an_engine_that_does_not_say_so_is_still_restarted(self) -> None:
+        with engine() as bot:
+            bot.react(TSUMO)
+            assert bot._process is not None  # noqa: SLF001
+            pid = bot._process.pid  # noqa: SLF001
+            bot.peek(Tsumo(actor=0, pai="1m"))
+            assert bot._process.pid != pid  # noqa: SLF001
