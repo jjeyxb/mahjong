@@ -40,7 +40,14 @@ import numpy as np
 
 from mia.utils.geometry import Rect
 from mia.vision.stats import median_u8
-from mia.vision.tiles.classify import Match, TemplateSet, classify, red_ink, settle_five
+from mia.vision.tiles.classify import (
+    WHOLE_RED,
+    Match,
+    TemplateSet,
+    classify,
+    red_ink,
+    settle_five,
+)
 
 __all__ = [
     "CELL",
@@ -372,6 +379,9 @@ _RED_FACE = 0.45
 #: :func:`face_patch` 往內裁幾像素。
 _FACE_TRIM = 6
 
+#: 整張紅(:data:`~mia.vision.tiles.classify.WHOLE_RED`)的牌只可能是這幾種。
+_WHOLE_RED_LABELS = ("0m", "0p", "0s", "7z")
+
 
 @dataclass(frozen=True, slots=True)
 class RiverView:
@@ -640,11 +650,25 @@ def settle_river_five(
     """
     if match.label[0] not in "05" or match.label[-1] not in "mps":
         return match.label
+    face = _aligned_face(window, match.label, templates, size)
+    if face is None:
+        return match.label
+    return settle_five(match.label, face)
+
+
+def _aligned_face(
+    window: np.ndarray, label: str, templates: TemplateSet, size: tuple[int, int]
+) -> np.ndarray | None:
+    """``label`` 那張模板在 ``window`` 裡對到的牌面,四邊各裁 :data:`_FACE_TRIM`。
+
+    固定格子會混入桌布與黑色牌邊,量顏色要量在真的牌面上。模板比窗大就回 ``None``。
+    """
     best = -2.0
     face = None
     width, height = size
-    for label, template in templates.scaled(size):
-        if label != match.label:
+    for name, template in templates.scaled(size):
+        too_big = template.shape[0] > window.shape[0] or template.shape[1] > window.shape[1]
+        if name != label or too_big:
             continue
         _, score, _, at = cv2.minMaxLoc(
             cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED)
@@ -653,8 +677,8 @@ def settle_river_five(
             best = score
             face = window[at[1] : at[1] + height, at[0] : at[0] + width]
     if face is None:
-        return match.label
-    return settle_five(match.label, face[_FACE_TRIM:-_FACE_TRIM, _FACE_TRIM:-_FACE_TRIM])
+        return None
+    return face[_FACE_TRIM:-_FACE_TRIM, _FACE_TRIM:-_FACE_TRIM]
 
 
 @dataclass(frozen=True, slots=True)
@@ -967,13 +991,22 @@ def classify_sideways(
     """
     patch = _sideways_patch(flat, index, cell, left=round(SIDEWAYS_LEFT * cell[0] / CELL[0]))
     face = size or sideways_face_size(cell, scale)
-    best = classify(patch, templates.rotated(), size=face)
+    rotated = templates.rotated()
+    best = classify(patch, rotated, size=face)
     if best.label == "1m" and _has_two_man_strokes(patch, templates, face):
         # 重新取二萬本身的分數。筆畫覆核只改猜測,下方仍然把信心差距歸零。
-        two = classify(patch, templates.rotated(), size=face, labels=("2m",))
+        two = classify(patch, rotated, size=face, labels=("2m",))
         best = Match("2m", two.score, "1m", best.score, two.brightness)
+    aligned = _aligned_face(patch, best.label, rotated, face)
+    if aligned is not None and red_ink(aligned) >= WHOLE_RED:
+        # 整張紅的只可能是赤五或中,與直放的一樣(TableWorker._recheck_reds)。赤五的數字也是
+        # 紅的,轉過的模板比起來淡,實測對家列首的赤五萬被切掉半張,剩下的比成一萬;只拿這四種
+        # 比就是赤五萬。28 場別家 160 張宣言牌:151 → 152 張對,沒有變錯的。
+        best = classify(patch, rotated, size=face, labels=_WHOLE_RED_LABELS)
+    # 赤不赤看顏色,與直放的一樣(settle_river_five)。原本沒有這一步,宣言牌是赤五時照圖案
+    # 選,而赤五與普通五圖案一樣:使用者實打下家宣言打赤五萬,事件流寫成普通五萬。
     return Match(
-        label=best.label,
+        label=settle_river_five(patch, best, rotated, size=face),
         score=best.score,
         runner_up=best.runner_up,
         runner_up_score=best.score,

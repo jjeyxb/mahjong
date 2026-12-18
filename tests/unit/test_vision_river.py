@@ -748,6 +748,40 @@ class TestSidewaysLooksLeft:
         assert widths == [full + SIDEWAYS_LEFT, full]  # 第一欄左邊沒有東西可以看
 
 
+class TestSidewaysRedFive:
+    """橫放的宣言牌赤不赤看顏色,與直放的一樣。
+
+    使用者實打:下家宣言打赤五萬,事件流寫成普通五萬。赤五與普通五圖案一樣,只照模板選會
+    選到圖案最像的那張。這裡拿普通五的牌面把墨水塗紅:圖案最像普通五,只有顏色說是赤五。
+    """
+
+    @pytest.mark.parametrize("suit", ["m", "p", "s"])
+    def test_red_ink_makes_it_red(self, suit: str) -> None:
+        templates = TemplateSet.load_river()
+        size = DEFAULT_CORNERS["toimen"].sideways_size
+        face = dict(templates.rotated().scaled(size))[f"5{suit}"].copy()
+        hsv = cv2.cvtColor(face, cv2.COLOR_BGR2HSV)
+        red = face.copy()
+        red[hsv[:, :, 2] < 150] = (40, 40, 200)
+        for drawn, label in ((face, f"5{suit}"), (red, f"0{suit}")):
+            flat = np.full((300, 600, 3), (140, 90, 40), np.uint8)  # 桌布
+            # 第二列第一格(6)的搜尋窗從 y=112 開始。
+            flat[132 : 132 + drawn.shape[0], 8 : 8 + drawn.shape[1]] = drawn
+            assert classify_sideways(flat, 6, templates, size=size).label == label
+
+    def test_a_clipped_red_five_is_still_a_red_five(self) -> None:
+        """053001 南4局2本場對家列首的宣言牌(封包 5mr):橫放的牌凸出格線,攤平的圖從格線
+        裁起,「伍」被切掉一半,剩下的比成一萬。整張紅的只可能是赤五或中。"""
+        patch = cv2.imread(str(FIXTURES / "riichi_red_5m_toimen_clipped.png"))
+        assert patch is not None
+        flat = np.zeros((300, 250, 3), dtype=np.uint8)
+        # 第二列第一格的搜尋窗從 y=112 開始,與 TestSidewaysTwoMan 一樣。
+        flat[112 : 112 + patch.shape[0], : patch.shape[1]] = patch
+        templates = TemplateSet.load_river()
+        size = DEFAULT_CORNERS["toimen"].sideways_size
+        assert classify_sideways(flat, 6, templates, size=size).label == "0m"
+
+
 class TestSidewaysTwoMan:
     """真實立直牌的搜尋窗,只含牌面與桌布,答案由同場封包核對。
 
@@ -814,9 +848,8 @@ def test_red_five_uses_the_matched_face(
 
 
 class _Rotated:
-    @staticmethod
-    def rotated() -> None:
-        return None
+    def rotated(self) -> _Rotated:
+        return self
 
     @staticmethod
     def scaled(_: tuple[int, int]) -> list[tuple[str, np.ndarray]]:
