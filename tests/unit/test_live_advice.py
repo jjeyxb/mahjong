@@ -8,7 +8,17 @@ from mia.engine.multiplex import EngineGroup
 from mia.live.advice import StreamFeeder, VisionAdviceWorker
 from mia.live.bus import EventStream, UpdateBus
 from mia.live.table import TableLink
-from mia.mjai.events import Dahai, EndKyoku, MjaiEvent, StartGame, Tsumo
+from mia.mjai.events import (
+    Ankan,
+    Dahai,
+    Dora,
+    EndKyoku,
+    MjaiEvent,
+    Reach,
+    ReachAccepted,
+    StartGame,
+    Tsumo,
+)
 from mia.tracker import Stream
 
 
@@ -64,6 +74,46 @@ class TestFeeding:
         stream, engine = feeder()
         assert stream.update(1, []) is None
         assert engine.seen == []
+
+
+class Chooser(Recorder):
+    """只在上家打 6m 與自己嶺上摸牌時有得選(吃 / 打哪張)。"""
+
+    def react(self, event: MjaiEvent) -> Advice:
+        super().react(event)
+        if event in (KAMICHA_6M, RINSHAN):
+            return Advice(self.name, action=Dahai(actor=0, pai="E", tsumogiri=False))
+        return Advice(self.name)
+
+
+KAMICHA_6M = Dahai(actor=3, pai="6m", tsumogiri=False)
+RINSHAN = Tsumo(actor=0, pai="9s")
+
+
+class TestBookkeepingKeepsTheDecision:
+    """立直成立、翻寶牌排在決策點後面,不能把那一手的建議蓋掉。"""
+
+    @staticmethod
+    def chooser() -> StreamFeeder:
+        return StreamFeeder(EngineGroup([Chooser()], parallel=False))
+
+    def test_the_riichi_tile_can_still_be_called(self) -> None:
+        """樣板把上家的「立直、宣言牌、立直成立」一次排出來。"""
+        result = self.chooser().update(
+            1, [DRAW, Tsumo(actor=3, pai="?"), Reach(actor=3), KAMICHA_6M, ReachAccepted(actor=3)]
+        )
+        assert result is not None and result.decisions
+
+    def test_a_dora_after_the_rinshan_draw(self) -> None:
+        kan = Ankan(actor=0, consumed=["E", "E", "E", "E"])
+        result = self.chooser().update(1, [Tsumo(actor=0, pai="E"), kan, RINSHAN, Dora("5s")])
+        assert result is not None and result.decisions
+
+    def test_a_real_event_after_it_still_moves_on(self) -> None:
+        result = self.chooser().update(
+            1, [Reach(actor=3), KAMICHA_6M, ReachAccepted(actor=3), Tsumo(actor=0, pai="1m")]
+        )
+        assert result is not None and not result.decisions
 
 
 class TestRewriting:

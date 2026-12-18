@@ -31,7 +31,7 @@ from mia.engine.base import Advice, AIEngine, EngineError
 from mia.engine.multiplex import EngineGroup, GroupResult
 from mia.live.bus import Advices, EventStream, UpdateBus, WorkerStatus
 from mia.live.table import TableLink, TableWorker
-from mia.mjai.events import EndKyoku, MjaiEvent, StartGame
+from mia.mjai.events import Dora, EndKyoku, MjaiEvent, ReachAccepted, StartGame
 from mia.tracker import Stream
 from mia.utils.logging import logger
 from mia.vision.tiles.classify import DEFAULT_SKIN
@@ -43,6 +43,9 @@ _IDLE = 0.5
 
 #: 畫面這條路的自己永遠是 0:座位是依視角算的,見 :class:`~mia.live.table.TableWorker`。
 _OWN_SEAT = 0
+
+#: 不換人、也不會有自己的決策的事件。見 :meth:`StreamFeeder.update`。
+_BOOKKEEPING = (ReachAccepted, Dora)
 
 
 class StreamSource(Protocol):
@@ -97,10 +100,16 @@ class StreamFeeder:
             self._sent = ()
         result = None
         for index, event in enumerate(stream[len(self._sent) :], len(self._sent)):
-            result = self._group.react(event)
-            if result.failures:
+            reacted = self._group.react(event)
+            if reacted.failures:
+                result = reacted
                 self._crashed = stream[: index + 1]
                 break
+            # 立直成立、翻寶牌不換人,也不會有自己的決策,不能蓋掉前一個事件的:樣板把上家的
+            # 「立直、宣言牌、立直成立」一次排出來,宣言牌能不能吃碰的答案原本被立直成立蓋掉,
+            # 建議停在上一手、不告訴你吃還是跳過;自己暗槓之後「嶺上摸牌、翻寶牌」也一樣。
+            if result is None or reacted.decisions or not isinstance(event, _BOOKKEEPING):
+                result = reacted
         self._sent = stream
         return result
 
